@@ -1,0 +1,4 @@
+# species_i bead_i | species_j bead_j | s[nm] k[kJ/mol]
+slimA 3 | slimB 2 | 0.8 5.0
+slimA 3 | slimB 3 | 0.8 5.0
+slimA 4 | slimB 5 | 1.0 7.0

@@ -38,3 +38,8 @@ gpu_id: 0
 custom_restraints : false
 custom_restraint_type : 'harmonic'
 fcustom_restraints : 'custom_restraints.txt'
+
+specific_interactions : false
+specific_interaction_type : 'go'
+fspecific_interactions : 'specific_interactions.txt'
+specific_cutoff : 2.0

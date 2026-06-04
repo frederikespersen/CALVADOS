@@ -214,6 +214,10 @@ class Sim:
             self.map_custom_restraints()
             self.add_custom_restraints()
 
+        if self.specific_interactions:
+            self.map_specific_interactions()
+            self.add_specific_interactions()
+
         self.pdb_cg = f'{self.path}/top.pdb'
         a = md.Trajectory(self.pos, self.top, 0, self.box, [90,90,90])
         if self.restart != 'pdb': # only save new topology if no system pdb is given
@@ -253,6 +257,12 @@ class Sim:
         if self.custom_restraints:
             self.system.addForce(self.cres)
             print(f'Number of custom restraints: {self.cres.getNumBonds()}')
+
+        # Specific inter-residue interactions (tabulated, combinatorial)
+        if self.specific_interactions:
+            self.system.addForce(self.si)
+            print(f'Specific interactions: {len(self.specific_pair_params)} interaction-pairs '
+                  f'over {len(self.specific_participants)} participating beads')
 
         # Barostat force
         if self.box_eq:
@@ -499,6 +509,101 @@ class Sim:
                 ]
                 custom_restraints.append(restr) # 1-based
         return custom_restraints
+
+    @staticmethod
+    def parse_specific_interactions(fspecific_interactions):
+        """ Parse specific inter-residue interactions.
+
+        One interaction per line, '#' comments allowed:
+            species_i bead_i | species_j bead_j | s k
+        bead indices are 1-based positions within a single chain. Unlike custom
+        restraints there is no copy index: the interaction is applied to *every*
+        copy of species_i and species_j (combinatorial, many-to-many). """
+        spec = []
+        with open(fspecific_interactions,'r') as f:
+            for line in f.readlines():
+                line = line.strip()
+                if (not line) or line.startswith('#'):
+                    continue
+                left, right, params = line.split('|')
+                name_i, bead_i = left.split()
+                name_j, bead_j = right.split()
+                s, k = params.split()
+                spec.append([name_i, int(bead_i), name_j, int(bead_j), float(s), float(k)]) # 1-based
+        return spec
+
+    def map_specific_interactions(self):
+        """ Assign a shared 'rtype' to each participating (species, bead) and build
+        the s/k lookup tables. Types are shared across all molecule copies, so the
+        tables stay (n_participating_roles+1)^2 regardless of the number of copies. """
+        spec = self.parse_specific_interactions(self.fspecific_interactions)
+
+        comp_by_name = {comp.name: comp for comp in self.components}
+        comp_start, start = {}, 0
+        for comp in self.components:
+            comp_start[comp.name] = start
+            start += int(comp.nmol * comp.nbeads)
+
+        # dense type ids; 0 is the sentinel for 'no specific interaction'
+        type_of = {} # (name, bead_1based) -> type id
+        def get_type(name, bead):
+            key = (name, bead)
+            if key not in type_of:
+                type_of[key] = len(type_of) + 1
+            return type_of[key]
+
+        self.specific_pair_params = [] # (type_i, type_j, s, k)
+        for name_i, bead_i, name_j, bead_j, s, k in spec:
+            for name in (name_i, name_j):
+                if name not in comp_by_name:
+                    raise ValueError(f"Specific interaction references unknown species '{name}'.")
+            if s > self.specific_cutoff:
+                raise ValueError(
+                    f"Specific interaction distance {s} nm exceeds specific_cutoff "
+                    f"{self.specific_cutoff} nm; increase specific_cutoff.")
+            self.specific_pair_params.append(
+                [get_type(name_i, bead_i), get_type(name_j, bead_j), s, k])
+
+        n_types = len(type_of) + 1
+        self.specific_s_table = np.zeros((n_types, n_types))
+        self.specific_k_table = np.zeros((n_types, n_types))
+        for ti, tj, s, k in self.specific_pair_params:
+            self.specific_s_table[ti, tj] = self.specific_s_table[tj, ti] = s
+            self.specific_k_table[ti, tj] = self.specific_k_table[tj, ti] = k
+
+        # per-particle rtype for the whole system + participating bead indices
+        self.specific_rtypes = np.zeros(self.system.getNumParticles(), dtype=int)
+        self.specific_participants = []
+        for (name, bead), t in type_of.items():
+            comp = comp_by_name[name]
+            if bead < 1 or bead > comp.nbeads:
+                raise ValueError(
+                    f"Bead {bead} out of range for species '{name}' (nbeads={comp.nbeads}).")
+            for icopy in range(comp.nmol):
+                idx = comp_start[name] + icopy*comp.nbeads + (bead-1)
+                self.specific_rtypes[idx] = t
+                self.specific_participants.append(idx)
+
+    def add_specific_interactions(self):
+        """ Build the tabulated CustomNonbondedForce and restrict its neighbour
+        search to the participating beads. The interaction is additive (no
+        exclusions from AH/YU): it adds a sequence-specific term on top of the
+        generic non-bonded potential. """
+        if len(self.specific_participants) == 0:
+            return # nothing to add; leave self.si unset
+        self.si = interactions.init_specific_interactions(
+            self.specific_interaction_type,
+            self.specific_s_table, self.specific_k_table, self.specific_cutoff)
+        for t in self.specific_rtypes:
+            self.si.addParticle([int(t)])
+        self.si.addInteractionGroup(
+            self.specific_participants, self.specific_participants)
+        # OpenMM requires all non-bonded forces to share identical exclusions;
+        # mirror those already applied to AH/YU. Inter-species pairs are never
+        # in that (intra-chain, bonded) exclusion list, so none are suppressed.
+        for k in range(self.ah.getNumExclusions()):
+            p1, p2 = self.ah.getExclusionParticles(k)
+            self.si.addExclusion(p1, p2)
 
     def simulate(self):
         """ Simulate. """
