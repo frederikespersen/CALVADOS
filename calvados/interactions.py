@@ -97,34 +97,35 @@ def init_restraints(restraint_type):
     cs.setUsesPeriodicBoundaryConditions(True)
     return cs
 
-def init_specific_interactions(interaction_type, s_table, k_table, cutoff):
+def init_specific_interactions(interaction_type, s_table, eps_go_table, cutoff):
     """ Define specific inter-residue interactions (e.g. inter-species SLiM contacts).
 
     Tabulated CustomNonbondedForce. Each particle carries an integer 'rtype';
     two 2D tabulated functions map a pair of types to an equilibrium distance
-    s(rtype1,rtype2) and a well depth k(rtype1,rtype2). Pairs with k=0 contribute
-    no energy, so the tables act as a sparse, sequence-specific patch on top of
-    the generic AH/YU forces. Types are shared across all copies of a species, so
-    the interaction is combinatorial (any copy of A can engage any copy of B) and
-    independent of the number of copies -- unlike a per-copy CustomBondForce. """
+    s(rtype1,rtype2) and a well depth eps_go(rtype1,rtype2). Pairs with eps_go=0
+    contribute no energy, so the tables act as a sparse, sequence-specific patch
+    on top of the generic AH/YU forces. Types are shared across all copies of a
+    species, so the interaction is combinatorial (any copy of A can engage any
+    copy of B) and independent of the number of copies -- unlike a per-copy
+    CustomBondForce. """
 
     n_types = s_table.shape[0]
     if interaction_type == 'go':
-        energy_expression = 'select(k,k*(5*(s/r)^12-6*(s/r)^10),0)'
+        energy_expression = 'select(eps_go,eps_go*(5*(s/r)^12-6*(s/r)^10),0)'
     elif interaction_type == 'harmonic':
         # value- and slope-shifted so that both energy and force vanish at the
         # cutoff rc (a bare harmonic well would be truncated discontinuously).
-        energy_expression = 'select(k,0.5*k*(r-s)^2-0.5*k*(rc-s)^2-k*(rc-s)*(r-rc),0)'
+        energy_expression = 'select(eps_go,0.5*eps_go*(r-s)^2-0.5*eps_go*(rc-s)^2-eps_go*(rc-s)*(r-rc),0)'
     else:
         raise ValueError("specific_interaction_type must be 'harmonic' or 'go'.")
 
     si = openmm.CustomNonbondedForce(
-        energy_expression + '; s=sfunc(rtype1,rtype2); k=kfunc(rtype1,rtype2)')
+        energy_expression + '; s=sfunc(rtype1,rtype2); eps_go=eps_go_func(rtype1,rtype2)')
     si.addPerParticleParameter('rtype')
     si.addTabulatedFunction('sfunc',
         openmm.Discrete2DFunction(n_types, n_types, s_table.flatten(order='F')))
-    si.addTabulatedFunction('kfunc',
-        openmm.Discrete2DFunction(n_types, n_types, k_table.flatten(order='F')))
+    si.addTabulatedFunction('eps_go_func',
+        openmm.Discrete2DFunction(n_types, n_types, eps_go_table.flatten(order='F')))
     if interaction_type == 'harmonic':
         si.addGlobalParameter('rc', cutoff*unit.nanometer)
     si.setNonbondedMethod(openmm.CustomNonbondedForce.CutoffPeriodic)

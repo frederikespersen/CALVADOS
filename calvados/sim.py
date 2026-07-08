@@ -515,7 +515,7 @@ class Sim:
         """ Parse specific inter-residue interactions.
 
         One interaction per line, '#' comments allowed:
-            species_i bead_i | species_j bead_j | s k
+            species_i bead_i | species_j bead_j | s eps_go
         bead indices are 1-based positions within a single chain. Unlike custom
         restraints there is no copy index: the interaction is applied to *every*
         copy of species_i and species_j (combinatorial, many-to-many). """
@@ -528,14 +528,14 @@ class Sim:
                 left, right, params = line.split('|')
                 name_i, bead_i = left.split()
                 name_j, bead_j = right.split()
-                s, k = params.split()
-                spec.append([name_i, int(bead_i), name_j, int(bead_j), float(s), float(k)]) # 1-based
+                s, eps_go = params.split()
+                spec.append([name_i, int(bead_i), name_j, int(bead_j), float(s), float(eps_go)]) # 1-based
         return spec
 
     def map_specific_interactions(self):
         """ Assign a shared 'rtype' to each participating (species, bead) and build
-        the s/k lookup tables. Types are shared across all molecule copies, so the
-        tables stay (n_participating_roles+1)^2 regardless of the number of copies. """
+        the s/eps_go lookup tables. Types are shared across all molecule copies, so
+        the tables stay (n_participating_roles+1)^2 regardless of the number of copies. """
         spec = self.parse_specific_interactions(self.fspecific_interactions)
 
         comp_by_name = {comp.name: comp for comp in self.components}
@@ -552,8 +552,8 @@ class Sim:
                 type_of[key] = len(type_of) + 1
             return type_of[key]
 
-        self.specific_pair_params = [] # (type_i, type_j, s, k)
-        for name_i, bead_i, name_j, bead_j, s, k in spec:
+        self.specific_pair_params = [] # (type_i, type_j, s, eps_go)
+        for name_i, bead_i, name_j, bead_j, s, eps_go in spec:
             for name in (name_i, name_j):
                 if name not in comp_by_name:
                     raise ValueError(f"Specific interaction references unknown species '{name}'.")
@@ -562,14 +562,14 @@ class Sim:
                     f"Specific interaction distance {s} nm exceeds specific_cutoff "
                     f"{self.specific_cutoff} nm; increase specific_cutoff.")
             self.specific_pair_params.append(
-                [get_type(name_i, bead_i), get_type(name_j, bead_j), s, k])
+                [get_type(name_i, bead_i), get_type(name_j, bead_j), s, eps_go])
 
         n_types = len(type_of) + 1
         self.specific_s_table = np.zeros((n_types, n_types))
-        self.specific_k_table = np.zeros((n_types, n_types))
-        for ti, tj, s, k in self.specific_pair_params:
+        self.specific_eps_go_table = np.zeros((n_types, n_types))
+        for ti, tj, s, eps_go in self.specific_pair_params:
             self.specific_s_table[ti, tj] = self.specific_s_table[tj, ti] = s
-            self.specific_k_table[ti, tj] = self.specific_k_table[tj, ti] = k
+            self.specific_eps_go_table[ti, tj] = self.specific_eps_go_table[tj, ti] = eps_go
 
         # per-particle rtype for the whole system + participating bead indices
         self.specific_rtypes = np.zeros(self.system.getNumParticles(), dtype=int)
@@ -593,7 +593,7 @@ class Sim:
             return # nothing to add; leave self.si unset
         self.si = interactions.init_specific_interactions(
             self.specific_interaction_type,
-            self.specific_s_table, self.specific_k_table, self.specific_cutoff)
+            self.specific_s_table, self.specific_eps_go_table, self.specific_cutoff)
         for t in self.specific_rtypes:
             self.si.addParticle([int(t)])
         self.si.addInteractionGroup(
